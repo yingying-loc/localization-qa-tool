@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<title>本地化QA检测工具 Pro</title>
+
+<script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+
+<style>
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto;
+  background: linear-gradient(135deg, #eef2f7, #f9fbfd);
+  margin: 0;
+  padding: 40px;
+}
+
+.container {
+  max-width: 900px;
+  margin: auto;
+  background: white;
+  border-radius: 16px;
+  padding: 30px;
+  box-shadow: 0 10px 30px rgba(0,0,0,0.08);
+}
+
+h2 {
+  text-align: center;
+  margin-bottom: 30px;
+}
+
+input, select {
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid #ddd;
+  margin-top: 10px;
+  width: 100%;
+}
+
+button {
+  padding: 10px 16px;
+  border-radius: 8px;
+  border: none;
+  cursor: pointer;
+  margin-top: 15px;
+  margin-right: 10px;
+  font-weight: 500;
+}
+
+.primary {
+  background: #4CAF50;
+  color: white;
+}
+
+.secondary {
+  background: #eee;
+}
+
+.issue {
+  border-radius: 12px;
+  background: #fafafa;
+  padding: 15px;
+  margin-top: 15px;
+  border-left: 4px solid #ff4d4f;
+}
+
+.diff-src {
+  background: #ffd666;
+  padding: 2px;
+  border-radius: 4px;
+}
+
+.diff-tgt {
+  background: #ff4d4f;
+  color: white;
+  padding: 2px;
+  border-radius: 4px;
+}
+
+.label {
+  font-weight: bold;
+  margin-top: 15px;
+  display: block;
+}
+
+.stats {
+  margin-top: 20px;
+  padding: 10px;
+  background: #f0f5ff;
+  border-radius: 8px;
+}
+</style>
+</head>
+
+<body>
+
+<div class="container">
+
+  <h2>🎮 本地化QA检测工具 Pro</h2>
+
+  <label class="label">上传语言包（Excel）</label>
+  <input type="file" id="fileInput">
+
+  <label class="label">选择目标语言</label>
+  <select id="targetLang">
+    <option value="日语">日语</option>
+    <option value="英语">英语</option>
+    <option value="韩语">韩语</option>
+  </select>
+
+  <div>
+    <button class="primary" onclick="processFile()">开始检测</button>
+    <button class="secondary" onclick="exportCSV()">导出报告</button>
+  </div>
+
+  <div id="stats"></div>
+  <div id="result"></div>
+
+</div>
+
+<script>
+
+let globalResults = [];
+
+// ===== 基础提取 =====
+function extractTags(text) {
+  return text.match(/<[^>]+>/g) || [];
+}
+
+function checkQuotesAdvanced(source, target) {
+  const srcCount = (source.match(/"/g) || []).length;
+  const tgtCount = (target.match(/"/g) || []).length;
+
+  if (srcCount !== tgtCount) {
+    return {
+      error: true,
+      type: "数量不一致"
+    };
+  }
+
+  if (source.trim().endsWith('"') && !target.trim().endsWith('"')) {
+    return {
+      error: true,
+      type: "结尾缺少引号"
+    };
+  }
+
+  return { error: false };
+}
+
+function extractPlaceholders(text) {
+  return text.match(/{.*?}|%[sd]/g) || [];
+}
+
+function extractNumbers(text) {
+  return text.match(/\d+/g) || [];
+}
+
+// ===== 差异高亮 =====
+function highlightDiff(source, target) {
+  let s = "";
+  let t = "";
+  let maxLen = Math.max(source.length, target.length);
+
+  for (let i = 0; i < maxLen; i++) {
+    let sc = source[i] || "";
+    let tc = target[i] || "";
+
+    if (sc !== tc) {
+      s += `<span class="diff-src">${sc}</span>`;
+      t += `<span class="diff-tgt">${tc || "∅"}</span>`;
+    } else {
+      s += sc;
+      t += tc;
+    }
+  }
+
+  return { source: s, target: t };
+}
+
+// ===== 处理文件 =====
+function processFile() {
+  const file = document.getElementById("fileInput").files[0];
+  if (!file) return alert("请上传文件");
+
+  document.getElementById("result").innerHTML = "⏳ 检测中...";
+
+  const reader = new FileReader();
+
+  reader.onload = function(e) {
+    const data = new Uint8Array(e.target.result);
+    const workbook = XLSX.read(data, { type: "array" });
+
+    const sheet = workbook.Sheets[workbook.SheetNames[0]];
+    const rows = XLSX.utils.sheet_to_json(sheet);
+
+    runQA(rows);
+  };
+
+  reader.readAsArrayBuffer(file);
+}
+
+// ===== QA逻辑 =====
+function runQA(rows) {
+  let results = [];
+  let total = rows.length;
+
+  const baseLang = "中文";
+  const targetLang = document.getElementById("targetLang").value;
+
+  let p0 = 0, p1 = 0;
+
+  rows.forEach((row, index) => {
+    const source = row[baseLang];
+    const target = row[targetLang];
+
+    if (!source || !target) return;
+
+    let issues = [];
+
+    if (extractTags(source).join() !== extractTags(target).join()) {
+      issues.push("标签不一致(P0)");
+      p0++;
+    }
+
+const quoteCheck = checkQuotesAdvanced(source, target);
+if (quoteCheck.error) {
+  issues.push(`引号错误(P0-${quoteCheck.type})`);
+}
+
+    if (extractPlaceholders(source).join() !== extractPlaceholders(target).join()) {
+      issues.push("占位符不一致(P1)");
+      p1++;
+    }
+
+    if (extractNumbers(source).join() !== extractNumbers(target).join()) {
+      issues.push("数字不一致(P1)");
+      p1++;
+    }
+
+    if (issues.length > 0) {
+      results.push({
+        row: index + 2,
+        issues: issues.join(", "),
+        source,
+        target
+      });
+    }
+  });
+
+  globalResults = results;
+
+  renderStats(total, results.length, p0, p1);
+  renderResults(results);
+}
+
+// ===== 统计 =====
+function renderStats(total, issues, p0, p1) {
+  document.getElementById("stats").innerHTML = `
+    <div class="stats">
+      📊 总条数：${total} ｜ ❌ 问题数：${issues} ｜ 🔴 P0：${p0} ｜ 🟠 P1：${p1}
+    </div>
+  `;
+}
+
+// ===== 渲染 =====
+function renderResults(results) {
+  let html = "<h3>检测结果</h3>";
+
+  if (results.length === 0) {
+    html += "✅ 没有发现问题";
+  } else {
+    results.forEach(r => {
+      const diff = highlightDiff(r.source, r.target);
+
+      html += `
+        <div class="issue">
+          <b>行号：</b>${r.row}<br>
+          <b>问题：</b>${r.issues}<br><br>
+          <b>源：</b>${diff.source}<br>
+          <b>目标：</b>${diff.target}
+        </div>
+      `;
+    });
+  }
+
+  document.getElementById("result").innerHTML = html;
+}
+
+// ===== 导出 =====
+function exportCSV() {
+  if (globalResults.length === 0) {
+    alert("没有数据");
+    return;
+  }
+
+  let csv = "行号,问题,源文本,目标文本\n";
+
+  globalResults.forEach(r => {
+    csv += `${r.row},"${r.issues}","${r.source}","${r.target}"\n`;
+  });
+
+  const blob = new Blob([csv], { type: "text/csv" });
+  const url = URL.createObjectURL(blob);
+
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "QA报告.csv";
+  a.click();
+}
+
+</script>
+
+</body>
+</html>
